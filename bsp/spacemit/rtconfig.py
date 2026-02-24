@@ -61,11 +61,9 @@ if CPU == 'n308':
         POST_ACTION = OBJCPY + ' -O binary $TARGET rtthread.bin\n' + SIZE + ' $TARGET \n' + STRIP + ' $TARGET\n'
 
 else:
-    if os.getenv('RTT_EXEC_PATH') is None:
-        EXEC_PATH   = os.getcwd() + '/../../tools/toolchain/spacemit-toolchain-elf-newlib-x86_64-v1.0.9/bin'
     if PLATFORM == 'gcc':
         # toolchains
-        PREFIX  = 'riscv64-unknown-elf-'
+        PREFIX  = os.getenv('RTT_CC_PREFIX') or 'riscv64-unknown-elf-'
         CC      = PREFIX + 'gcc'
         CXX     = PREFIX + 'gcc'
         AS      = PREFIX + 'gcc'
