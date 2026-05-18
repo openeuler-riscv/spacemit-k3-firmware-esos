@@ -1,52 +1,79 @@
-import os
-import sys
-import shutil
 import glob
+import os
+import shutil
 import subprocess
+import sys
 
-
-SDK_ROOT = os.getcwd()
+SDK_ROOT = os.path.abspath(os.path.join(os.getcwd(), "../.."))
 PLATFORM_RT24 = os.path.join("platform", "rt24")
-
+OUTPUT_DIR = os.path.normpath("../../../output/esos")
 CORE_PROFILES = {
     "core0": {
         "config": os.path.join(PLATFORM_RT24, "os0_rcpu", "rt24_os0_rcpu_defconfig"),
-        "entry":  "0x100200000",
-        "elf":    "../../../output/esos/rt24_os0_rcpu.elf",
-        "bin":    "rtthread-core0.bin",
-        "ver_id": "os0_rcpu"
+        "entry": "0x100200000",
+        "elf": "../../../output/esos/rt24_os0_rcpu.elf",
+        "bin": "rtthread-core0.bin",
+        "ver_id": "os0_rcpu",
     },
     "core1": {
         "config": os.path.join(PLATFORM_RT24, "os1_rcpu", "rt24_os1_rcpu_defconfig"),
-        "entry":  "0x100804000",
-        "elf":    "../../../output/esos/rt24_os1_rcpu.elf",
-        "bin":    "rtthread-core1.bin",
-        "ver_id": "os1_rcpu"
-    }
+        "entry": "0x100804000",
+        "elf": "../../../output/esos/rt24_os1_rcpu.elf",
+        "bin": "rtthread-core1.bin",
+        "ver_id": "os1_rcpu",
+    },
 }
 
 CURRENT_CORE = "core0"
+
+def lzo_compress_file(path):
+    if not os.path.exists(path):
+        return
+
+    if shutil.which("lzop") is None:
+        print(f"[PACK] lzop not found, skip: {path}")
+        return
+
+    print(f"[PACK] Compress: {path}")
+    subprocess.check_call(["lzop", "-9", "-f", path])
+
+
+def copy_and_compress_null_spacemit():
+    src = os.path.join(SDK_ROOT, "null.spacemit")
+    dst = os.path.join(OUTPUT_DIR, "null.spacemit")
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    if not os.path.exists(src):
+        print(f"[PACK] null.spacemit not found: {src}")
+        return
+
+    print(f"[PACK] Copy: {src} -> {dst}")
+    shutil.copy(src, dst)
+    lzo_compress_file(dst)
+
 
 # =============================================================================
 # Set the necessary environment variables, clean SCons, and set up useconfig
 # =============================================================================
 def preprocess_environment():
     global CURRENT_CORE
-    
+
     target_arg = next((arg for arg in sys.argv if arg in CORE_PROFILES), None)
-    
+
     if target_arg:
         CURRENT_CORE = target_arg
         defconfig_src = CORE_PROFILES[target_arg]["config"]
-        need_update = True
         if os.path.exists(".config"):
-            pass 
-        
+            pass
+
         if "--useconfig" not in sys.argv:
             print(f"\033[1;33m[SCons] Switch to {target_arg}...\033[0m")
             shutil.copy(defconfig_src, ".config")
             os.system("touch rtconfig.h")
-            if os.system("scons -c > /dev/null") or os.system("scons --useconfig=.config"):
+            if os.system("scons -c > /dev/null") or os.system(
+                "scons --useconfig=.config"
+            ):
                 sys.exit(1)
 
     elif os.path.exists(".config"):
@@ -55,92 +82,135 @@ def preprocess_environment():
                 CURRENT_CORE = "core1"
 
     profile = CORE_PROFILES[CURRENT_CORE]
-    os.environ['TARGET_ENTRY_POINT'] = profile["entry"]
-    os.environ['TARGET_BOARD']       = profile["ver_id"]
-    os.environ['TARGET_CHIP']        = 'rt24'
-    os.environ['TARGET_DEFCONFIG']   = os.path.basename(profile["config"])
+    os.environ["TARGET_ENTRY_POINT"] = profile["entry"]
+    os.environ["TARGET_BOARD"] = profile["ver_id"]
+    os.environ["TARGET_CHIP"] = "rt24"
+    os.environ["TARGET_DEFCONFIG"] = os.path.basename(profile["config"])
 
     return profile
 
-PROFILE = preprocess_environment()
 
+PROFILE = preprocess_environment()
 # =============================================================================
 # make DTS and set version_id_gen.cc
 # =============================================================================
-if not GetOption('clean') and not GetOption('help'):
-    # --- make DTS ---
-    dts_src_dir = os.path.join(PLATFORM_RT24, PROFILE["ver_id"], "dts")
-    if os.path.exists(dts_src_dir):
-        subprocess.call(f"make -C {dts_src_dir} > /dev/null 2>&1", shell=True)
-        for dtb in glob.glob(os.path.join(dts_src_dir, "*.dtb")):
-            shutil.copy(dtb, PLATFORM_RT24) 
-        subprocess.call(f"make -C {dts_src_dir} clean > /dev/null 2>&1", shell=True)
+if not GetOption("clean") and not GetOption("help"):
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    board_dir = os.path.join(PLATFORM_RT24, PROFILE["ver_id"])
+    sub_dirs = [
+        path
+        for path in glob.glob(os.path.join(board_dir, "*"))
+        if os.path.isdir(path) and os.path.basename(path) != "dts"
+    ]
+
+    dts_dirs = []
+    if sub_dirs:
+        for sub_dir in sorted(sub_dirs):
+            dts_dir = os.path.join(sub_dir, "dts")
+            if os.path.exists(dts_dir):
+                dts_dirs.append(dts_dir)
+    else:
+        dts_dir = os.path.join(board_dir, "dts")
+        if os.path.exists(dts_dir):
+            dts_dirs.append(dts_dir)
+
+    for dts_dir in dts_dirs:
+        if subprocess.call(f"make -C {dts_dir} > /dev/null 2>&1", shell=True):
+            sys.exit(1)
+
+        for dtb in glob.glob(os.path.join(dts_dir, "*.dtb")):
+            dst = os.path.join(OUTPUT_DIR, os.path.basename(dtb))
+            shutil.copy(dtb, dst)
+            lzo_compress_file(dst)
+
+        subprocess.call(f"make -C {dts_dir} clean > /dev/null 2>&1", shell=True)
 
     # --- generate version_id_gen.cc ---
     try:
-        git_hash = subprocess.check_output("git log -1 --format=%h", shell=True).decode().strip()
+        git_hash = (
+            subprocess.check_output("git log -1 --format=%h", shell=True)
+            .decode()
+            .strip()
+        )
     except:
         git_hash = "unknown"
-    
+
     ver_file = os.path.join("platform", "version_id_gen.cc")
-    if not os.path.exists("platform"): os.makedirs("platform")
+    if not os.path.exists("platform"):
+        os.makedirs("platform")
     with open(ver_file, "w") as f:
-        f.write(f'struct version_id __versionid spacemit_verid = {{ .verid="{PROFILE["ver_id"]}:{git_hash}", }};\n')
+        f.write(
+            f'struct version_id __versionid spacemit_verid = {{ .verid="{PROFILE["ver_id"]}:{git_hash}", }};\n'
+        )
+
 
 # =============================================================================
 # RT-Thread Standard Build Process
 # =============================================================================
 import rtconfig
 
-if os.getenv('RTT_ROOT'):
-    RTT_ROOT = os.getenv('RTT_ROOT')
+if os.getenv("RTT_ROOT"):
+    RTT_ROOT = os.getenv("RTT_ROOT")
 else:
-    RTT_ROOT = os.path.normpath(os.getcwd() + '/../..')
-sys.path.insert(0, os.path.join(RTT_ROOT, 'tools'))
-sys.path += [os.path.join(RTT_ROOT, 'tools')]
+    RTT_ROOT = os.path.normpath(os.getcwd() + "/../..")
+sys.path.insert(0, os.path.join(RTT_ROOT, "tools"))
+sys.path += [os.path.join(RTT_ROOT, "tools")]
 from building import *
 
+env = Environment(
+    tools=["mingw"],
+    AS=rtconfig.AS,
+    ASFLAGS=rtconfig.AFLAGS,
+    CC=rtconfig.CC,
+    CCFLAGS=rtconfig.CFLAGS,
+    CXX=rtconfig.CXX,
+    CXXFLAGS=rtconfig.CXXFLAGS,
+    AR=rtconfig.AR,
+    ARFLAGS="-rc",
+    LINK=rtconfig.LINK,
+    LINKFLAGS=rtconfig.LFLAGS,
+)
 
-env = Environment(tools=['mingw'],
-    AS=rtconfig.AS, ASFLAGS=rtconfig.AFLAGS,
-    CC=rtconfig.CC, CCFLAGS=rtconfig.CFLAGS,
-    CXX=rtconfig.CXX, CXXFLAGS=rtconfig.CXXFLAGS,
-    AR=rtconfig.AR, ARFLAGS='-rc',
-    LINK=rtconfig.LINK, LINKFLAGS=rtconfig.LFLAGS)
+env.PrependENVPath("PATH", rtconfig.EXEC_PATH)
+env["LINKCOM"] = (
+    "$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS -Wl,--start-group $_LIBFLAGS -Wl,--end-group"
+)
 
-env.PrependENVPath('PATH', rtconfig.EXEC_PATH)
-env['LINKCOM'] = '$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS -Wl,--start-group $_LIBFLAGS -Wl,--end-group'
-
-Export('RTT_ROOT')
-Export('rtconfig')
-
-objs = env.Object('platform/buildin-dtb.o', 'platform/buildin-dtb.S')
-AlwaysBuild(objs) 
+Export("RTT_ROOT")
+Export("rtconfig")
+objs = env.Object("platform/buildin-dtb.o", "platform/buildin-dtb.S")
+AlwaysBuild(objs)
 objs += PrepareBuilding(env, RTT_ROOT, has_libcpu=False)
 
-TARGET = str(rtconfig.CPU) + '_' + str(rtconfig.BOARD) + '.' + rtconfig.TARGET_EXT
+TARGET = str(rtconfig.CPU) + "_" + str(rtconfig.BOARD) + "." + rtconfig.TARGET_EXT
+
 DoBuilding(TARGET, objs)
 
 Alias("core0", TARGET)
 Alias("core1", TARGET)
 
+
 # =============================================================================
 # RT-Thread Standard Build Process
 # =============================================================================
 def post_build_action(target, source, env):
-    if GetOption('clean'): return
+    if GetOption("clean"):
+        return
     print("=" * 30)
-    os.system("mkdir -p ../../../output/esos")
-    if hasattr(rtconfig, 'OBJC'):
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    if hasattr(rtconfig, "OBJC"):
         os.system(f"{rtconfig.OBJC} -O binary {TARGET} rtthread.bin")
-    
+
     if os.path.exists(TARGET):
         print(f"Generate: {PROFILE['elf']}")
-        shutil.copy(TARGET, PROFILE['elf'])
-        
+        shutil.copy(TARGET, PROFILE["elf"])
+        lzo_compress_file(PROFILE["elf"])
     if os.path.exists("rtthread.bin"):
         print(f"Generate: {PROFILE['bin']}")
-        shutil.copy("rtthread.bin", PROFILE['bin'])
+        shutil.copy("rtthread.bin", PROFILE["bin"])
+    copy_and_compress_null_spacemit()
     print("=" * 30)
+
 
 env.AddPostAction(TARGET, post_build_action)
